@@ -1,4 +1,4 @@
-//! Typed event builder functions (39 builders).
+//! Typed event builder functions (43 builders).
 //!
 //! All functions return `Result<nostr::EventBuilder, SdkError>`.
 //! The caller signs: `builder.sign_with_keys(&keys)?`.
@@ -11,8 +11,9 @@ use buzz_core::{
         KIND_GIT_STATUS_CLOSED, KIND_GIT_STATUS_DRAFT, KIND_GIT_STATUS_MERGED,
         KIND_GIT_STATUS_OPEN, KIND_IA_ARCHIVE_REQUEST, KIND_IA_UNARCHIVE_REQUEST,
         KIND_MODERATION_BAN, KIND_MODERATION_RESOLVE_REPORT, KIND_MODERATION_TIMEOUT,
-        KIND_MODERATION_UNBAN, KIND_MODERATION_UNTIMEOUT, KIND_PRESENCE_UPDATE, KIND_PROJECT,
-        KIND_REPORT, KIND_USER_STATUS, KIND_WORKFLOW_DEF, KIND_WORKFLOW_TRIGGER,
+        KIND_FABRIC_APPROVAL_REQUEST, KIND_FABRIC_APPROVAL_RESPONSE, KIND_FABRIC_DISPATCH,
+        KIND_FABRIC_TASK, KIND_MODERATION_UNBAN, KIND_MODERATION_UNTIMEOUT, KIND_PRESENCE_UPDATE,
+        KIND_PROJECT, KIND_REPORT, KIND_USER_STATUS, KIND_WORKFLOW_DEF, KIND_WORKFLOW_TRIGGER,
     },
     observer::{
         content_looks_like_nip44, OBSERVER_AGENT_TAG, OBSERVER_FRAME_CONTROL, OBSERVER_FRAME_TAG,
@@ -2972,6 +2973,213 @@ pub fn build_project(
     }
 
     build_project_with_tags("", tags)
+}
+
+// ---------------------------------------------------------------------------
+// Fabric: task, approval, dispatch
+// ---------------------------------------------------------------------------
+
+/// Build a fabric task item event (kind 30624).
+///
+/// Parameterized replaceable: updates to the same task overwrite the previous
+/// version. `task_id` is the UUID used as the `d` tag. `channel_id` scopes
+/// the event to a task or board channel via the `h` tag.
+///
+/// Optional fields (`assignee`, `priority`, `parent_id`, `gate_id`) are
+/// omitted from the event when `None`.
+pub fn build_fabric_task(
+    task_id: &str,
+    channel_id: &str,
+    title: &str,
+    status: &str,
+    scope: &str,
+    requester: &str,
+    assignee: Option<&str>,
+    priority: Option<&str>,
+    parent_id: Option<&str>,
+    gate_id: Option<&str>,
+    content: &str,
+) -> Result<EventBuilder, SdkError> {
+    if task_id.is_empty() {
+        return Err(SdkError::InvalidInput("task_id must not be empty".into()));
+    }
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    if title.is_empty() {
+        return Err(SdkError::InvalidInput("title must not be empty".into()));
+    }
+    const VALID_STATUSES: &[&str] = &["pending", "active", "done", "blocked", "cancelled"];
+    if !VALID_STATUSES.contains(&status) {
+        return Err(SdkError::InvalidInput(format!(
+            "status must be one of {VALID_STATUSES:?}, got {status:?}"
+        )));
+    }
+    if scope.is_empty() {
+        return Err(SdkError::InvalidInput("scope must not be empty".into()));
+    }
+    let requester_pk = check_pubkey_hex(requester, "requester")?;
+    let mut tags = vec![
+        tag(&["d", task_id])?,
+        tag(&["h", channel_id])?,
+        tag(&["title", title])?,
+        tag(&["status", status])?,
+        tag(&["scope", scope])?,
+        tag(&["requester", &requester_pk])?,
+    ];
+    if let Some(a) = assignee {
+        let pk = check_pubkey_hex(a, "assignee")?;
+        tags.push(tag(&["assignee", &pk])?);
+    }
+    if let Some(p) = priority {
+        const VALID_PRIORITIES: &[&str] = &["low", "medium", "high", "critical"];
+        if !VALID_PRIORITIES.contains(&p) {
+            return Err(SdkError::InvalidInput(format!(
+                "priority must be one of {VALID_PRIORITIES:?}, got {p:?}"
+            )));
+        }
+        tags.push(tag(&["priority", p])?);
+    }
+    if let Some(pid) = parent_id {
+        tags.push(tag(&["parent", pid])?);
+    }
+    if let Some(gid) = gate_id {
+        tags.push(tag(&["gate", gid])?);
+    }
+    check_content(content, 65536)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_TASK as u16), content).tags(tags))
+}
+
+/// Build a fabric approval request event (kind 30625).
+///
+/// Parameterized replaceable: status updates overwrite the previous version.
+/// `request_id` is the UUID used as the `d` tag.
+pub fn build_fabric_approval_request(
+    request_id: &str,
+    channel_id: &str,
+    title: &str,
+    target: &str,
+    target_type: &str,
+    reviewers: &[&str],
+    min_approvals: u32,
+    status: &str,
+    content: &str,
+) -> Result<EventBuilder, SdkError> {
+    if request_id.is_empty() {
+        return Err(SdkError::InvalidInput("request_id must not be empty".into()));
+    }
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    if title.is_empty() {
+        return Err(SdkError::InvalidInput("title must not be empty".into()));
+    }
+    if target.is_empty() {
+        return Err(SdkError::InvalidInput("target must not be empty".into()));
+    }
+    const VALID_TARGET_TYPES: &[&str] = &["pr", "commit", "task", "artifact"];
+    if !VALID_TARGET_TYPES.contains(&target_type) {
+        return Err(SdkError::InvalidInput(format!(
+            "target_type must be one of {VALID_TARGET_TYPES:?}, got {target_type:?}"
+        )));
+    }
+    if reviewers.is_empty() || reviewers.len() > 20 {
+        return Err(SdkError::InvalidInput(
+            "reviewers must have 1–20 entries".into(),
+        ));
+    }
+    if min_approvals == 0 || min_approvals > reviewers.len() as u32 {
+        return Err(SdkError::InvalidInput(format!(
+            "min_approvals must be 1–{}, got {min_approvals}",
+            reviewers.len()
+        )));
+    }
+    const VALID_STATUSES: &[&str] = &["open", "resolved"];
+    if !VALID_STATUSES.contains(&status) {
+        return Err(SdkError::InvalidInput(format!(
+            "status must be one of {VALID_STATUSES:?}, got {status:?}"
+        )));
+    }
+    let mut tags = vec![
+        tag(&["d", request_id])?,
+        tag(&["h", channel_id])?,
+        tag(&["title", title])?,
+        tag(&["target", target])?,
+        tag(&["target_type", target_type])?,
+        tag(&["min_approvals", &min_approvals.to_string()])?,
+        tag(&["status", status])?,
+    ];
+    for reviewer in reviewers {
+        let pk = check_pubkey_hex(reviewer, "reviewer")?;
+        tags.push(tag(&["p", &pk])?);
+    }
+    check_content(content, 4096)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_APPROVAL_REQUEST as u16), content).tags(tags))
+}
+
+/// Build a fabric approval response event (kind 1987).
+///
+/// Regular event: immutable once signed. References the approval request
+/// via an `e` tag with `reply` marker.
+pub fn build_fabric_approval_response(
+    request_event_id: &str,
+    channel_id: &str,
+    verdict: &str,
+    request_author: &str,
+    comment: &str,
+) -> Result<EventBuilder, SdkError> {
+    let eid = check_hex_exact(request_event_id, 64, "request_event_id")?;
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    const VALID_VERDICTS: &[&str] = &["approved", "rejected", "needs-changes"];
+    if !VALID_VERDICTS.contains(&verdict) {
+        return Err(SdkError::InvalidInput(format!(
+            "verdict must be one of {VALID_VERDICTS:?}, got {verdict:?}"
+        )));
+    }
+    let pk = check_pubkey_hex(request_author, "request_author")?;
+    let tags = vec![
+        tag(&["e", &eid, "", "reply"])?,
+        tag(&["h", channel_id])?,
+        tag(&["verdict", verdict])?,
+        tag(&["p", &pk])?,
+    ];
+    check_content(comment, 4096)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_APPROVAL_RESPONSE as u16), comment).tags(tags))
+}
+
+/// Build a fabric dispatch record event (kind 1988).
+///
+/// Regular event logging a task-to-agent assignment.
+pub fn build_fabric_dispatch(
+    task_event_id: &str,
+    channel_id: &str,
+    task_id: &str,
+    agent_pubkey: &str,
+    agent_name: &str,
+    reason: &str,
+) -> Result<EventBuilder, SdkError> {
+    let eid = check_hex_exact(task_event_id, 64, "task_event_id")?;
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    if task_id.is_empty() {
+        return Err(SdkError::InvalidInput("task_id must not be empty".into()));
+    }
+    let pk = check_pubkey_hex(agent_pubkey, "agent_pubkey")?;
+    if agent_name.is_empty() {
+        return Err(SdkError::InvalidInput("agent_name must not be empty".into()));
+    }
+    let tags = vec![
+        tag(&["e", &eid])?,
+        tag(&["h", channel_id])?,
+        tag(&["task", task_id])?,
+        tag(&["agent", &pk])?,
+        tag(&["agent_name", agent_name])?,
+    ];
+    check_content(reason, 4096)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_DISPATCH as u16), reason).tags(tags))
 }
 
 /// **Generic NIP-09 coordinate delete**: Build a kind:5 deletion event with
@@ -6745,5 +6953,404 @@ mod tests {
 
         assert_eq!(accept_count, 11, "expected 11 accept cases");
         assert_eq!(reject_count, 20, "expected 20 reject cases");
+    }
+
+    // -----------------------------------------------------------------------
+    // Fabric task (kind 30624)
+    // -----------------------------------------------------------------------
+
+    fn fabric_task_defaults() -> nostr::Event {
+        let pk = "a".repeat(64);
+        sign(
+            build_fabric_task(
+                "task-1",
+                "chan-1",
+                "Do the thing",
+                "pending",
+                "backend",
+                &pk,
+                None,
+                None,
+                None,
+                None,
+                "details",
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn fabric_task_happy_path() {
+        let ev = fabric_task_defaults();
+        assert_eq!(ev.kind.as_u16(), 30624);
+        assert!(has_tag(&ev, "d", "task-1"));
+        assert!(has_tag(&ev, "h", "chan-1"));
+        assert!(has_tag(&ev, "title", "Do the thing"));
+        assert!(has_tag(&ev, "status", "pending"));
+        assert!(has_tag(&ev, "scope", "backend"));
+        assert!(has_tag(&ev, "requester", &"a".repeat(64)));
+        assert_eq!(ev.content, "details");
+    }
+
+    #[test]
+    fn fabric_task_with_optional_fields() {
+        let pk = "a".repeat(64);
+        let assignee = "b".repeat(64);
+        let ev = sign(
+            build_fabric_task(
+                "task-2",
+                "chan-1",
+                "Review PR",
+                "active",
+                "frontend",
+                &pk,
+                Some(&assignee),
+                Some("high"),
+                Some("parent-1"),
+                Some("gate-1"),
+                "",
+            )
+            .unwrap(),
+        );
+        assert!(has_tag(&ev, "assignee", &assignee));
+        assert!(has_tag(&ev, "priority", "high"));
+        assert!(has_tag(&ev, "parent", "parent-1"));
+        assert!(has_tag(&ev, "gate", "gate-1"));
+    }
+
+    #[test]
+    fn fabric_task_rejects_empty_task_id() {
+        let pk = "a".repeat(64);
+        let err =
+            build_fabric_task("", "c", "t", "pending", "s", &pk, None, None, None, None, "")
+                .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_task_rejects_empty_title() {
+        let pk = "a".repeat(64);
+        let err =
+            build_fabric_task("id", "c", "", "pending", "s", &pk, None, None, None, None, "")
+                .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_task_rejects_invalid_status() {
+        let pk = "a".repeat(64);
+        let err = build_fabric_task(
+            "id", "c", "t", "invalid", "s", &pk, None, None, None, None, "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_task_rejects_empty_scope() {
+        let pk = "a".repeat(64);
+        let err =
+            build_fabric_task("id", "c", "t", "pending", "", &pk, None, None, None, None, "")
+                .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_task_rejects_bad_requester() {
+        let err = build_fabric_task(
+            "id", "c", "t", "pending", "s", "not-hex", None, None, None, None, "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_task_rejects_bad_assignee() {
+        let pk = "a".repeat(64);
+        let err = build_fabric_task(
+            "id",
+            "c",
+            "t",
+            "pending",
+            "s",
+            &pk,
+            Some("bad"),
+            None,
+            None,
+            None,
+            "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_task_rejects_invalid_priority() {
+        let pk = "a".repeat(64);
+        let err = build_fabric_task(
+            "id",
+            "c",
+            "t",
+            "pending",
+            "s",
+            &pk,
+            None,
+            Some("urgent"),
+            None,
+            None,
+            "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    // -----------------------------------------------------------------------
+    // Fabric approval request (kind 30625)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fabric_approval_request_happy_path() {
+        let reviewer = "a".repeat(64);
+        let ev = sign(
+            build_fabric_approval_request(
+                "req-1",
+                "chan-1",
+                "Review this",
+                "pr#42",
+                "pr",
+                &[&reviewer],
+                1,
+                "open",
+                "please review",
+            )
+            .unwrap(),
+        );
+        assert_eq!(ev.kind.as_u16(), 30625);
+        assert!(has_tag(&ev, "d", "req-1"));
+        assert!(has_tag(&ev, "h", "chan-1"));
+        assert!(has_tag(&ev, "title", "Review this"));
+        assert!(has_tag(&ev, "target", "pr#42"));
+        assert!(has_tag(&ev, "target_type", "pr"));
+        assert!(has_tag(&ev, "min_approvals", "1"));
+        assert!(has_tag(&ev, "status", "open"));
+        assert!(has_tag(&ev, "p", &reviewer));
+        assert_eq!(ev.content, "please review");
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_empty_target() {
+        let reviewer = "a".repeat(64);
+        let err = build_fabric_approval_request(
+            "req-1", "chan-1", "t", "", "pr", &[&reviewer], 1, "open", "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_zero_min_approvals() {
+        let reviewer = "a".repeat(64);
+        let err = build_fabric_approval_request(
+            "req-1",
+            "chan-1",
+            "t",
+            "target",
+            "pr",
+            &[&reviewer],
+            0,
+            "open",
+            "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_min_approvals_exceeding_reviewers() {
+        let reviewer = "a".repeat(64);
+        let err = build_fabric_approval_request(
+            "req-1",
+            "chan-1",
+            "t",
+            "target",
+            "pr",
+            &[&reviewer],
+            2,
+            "open",
+            "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_empty_request_id() {
+        let reviewer = "a".repeat(64);
+        let err = build_fabric_approval_request(
+            "", "chan-1", "t", "target", "pr", &[&reviewer], 1, "open", "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_invalid_target_type() {
+        let reviewer = "a".repeat(64);
+        let err = build_fabric_approval_request(
+            "req-1",
+            "chan-1",
+            "t",
+            "target",
+            "invalid",
+            &[&reviewer],
+            1,
+            "open",
+            "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_no_reviewers() {
+        let err = build_fabric_approval_request(
+            "req-1", "chan-1", "t", "target", "pr", &[], 1, "open", "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_request_rejects_invalid_status() {
+        let reviewer = "a".repeat(64);
+        let err = build_fabric_approval_request(
+            "req-1",
+            "chan-1",
+            "t",
+            "target",
+            "pr",
+            &[&reviewer],
+            1,
+            "closed",
+            "",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    // -----------------------------------------------------------------------
+    // Fabric approval response (kind 1987)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fabric_approval_response_happy_path() {
+        let eid = "a".repeat(64);
+        let author = "b".repeat(64);
+        let ev = sign(
+            build_fabric_approval_response(&eid, "chan-1", "approved", &author, "lgtm").unwrap(),
+        );
+        assert_eq!(ev.kind.as_u16(), 1987);
+        assert!(has_tag(&ev, "e", &eid));
+        assert!(has_tag(&ev, "h", "chan-1"));
+        assert!(has_tag(&ev, "verdict", "approved"));
+        assert!(has_tag(&ev, "p", &author));
+        assert_eq!(ev.content, "lgtm");
+    }
+
+    #[test]
+    fn fabric_approval_response_rejects_bad_event_id() {
+        let author = "b".repeat(64);
+        let err = build_fabric_approval_response("bad", "chan-1", "approved", &author, "")
+            .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_response_rejects_invalid_verdict() {
+        let eid = "a".repeat(64);
+        let author = "b".repeat(64);
+        let err =
+            build_fabric_approval_response(&eid, "chan-1", "maybe", &author, "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_response_rejects_bad_author() {
+        let eid = "a".repeat(64);
+        let err =
+            build_fabric_approval_response(&eid, "chan-1", "approved", "bad", "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_approval_response_rejects_empty_channel() {
+        let eid = "a".repeat(64);
+        let author = "b".repeat(64);
+        let err = build_fabric_approval_response(&eid, "", "approved", &author, "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    // -----------------------------------------------------------------------
+    // Fabric dispatch (kind 1988)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fabric_dispatch_happy_path() {
+        let eid = "a".repeat(64);
+        let agent = "b".repeat(64);
+        let ev = sign(
+            build_fabric_dispatch(&eid, "chan-1", "task-1", &agent, "claude", "best fit")
+                .unwrap(),
+        );
+        assert_eq!(ev.kind.as_u16(), 1988);
+        assert!(has_tag(&ev, "e", &eid));
+        assert!(has_tag(&ev, "h", "chan-1"));
+        assert!(has_tag(&ev, "task", "task-1"));
+        assert!(has_tag(&ev, "agent", &agent));
+        assert!(has_tag(&ev, "agent_name", "claude"));
+        assert_eq!(ev.content, "best fit");
+    }
+
+    #[test]
+    fn fabric_dispatch_rejects_bad_task_event_id() {
+        let agent = "b".repeat(64);
+        let err = build_fabric_dispatch("bad", "chan-1", "task-1", &agent, "claude", "")
+            .unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_dispatch_rejects_empty_task_id() {
+        let eid = "a".repeat(64);
+        let agent = "b".repeat(64);
+        let err =
+            build_fabric_dispatch(&eid, "chan-1", "", &agent, "claude", "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_dispatch_rejects_bad_agent_pubkey() {
+        let eid = "a".repeat(64);
+        let err =
+            build_fabric_dispatch(&eid, "chan-1", "task-1", "bad", "claude", "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_dispatch_rejects_empty_agent_name() {
+        let eid = "a".repeat(64);
+        let agent = "b".repeat(64);
+        let err =
+            build_fabric_dispatch(&eid, "chan-1", "task-1", &agent, "", "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn fabric_dispatch_rejects_empty_channel() {
+        let eid = "a".repeat(64);
+        let agent = "b".repeat(64);
+        let err =
+            build_fabric_dispatch(&eid, "", "task-1", &agent, "claude", "").unwrap_err();
+        assert!(matches!(err, SdkError::InvalidInput(_)));
     }
 }
