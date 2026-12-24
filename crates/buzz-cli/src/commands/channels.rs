@@ -773,10 +773,10 @@ pub async fn cmd_create_channel(
     admin_adds: bool,
 ) -> Result<(), CliError> {
     match channel_type {
-        "stream" | "forum" => {}
+        "stream" | "forum" | "task" | "board" => {}
         _ => {
             return Err(CliError::Usage(format!(
-                "--type must be 'stream' or 'forum' (got: {channel_type})"
+                "--type must be 'stream', 'forum', 'task', or 'board' (got: {channel_type})"
             )))
         }
     }
@@ -807,6 +807,8 @@ pub async fn cmd_create_channel(
     let ct = match channel_type {
         "stream" => buzz_sdk::ChannelKind::Stream,
         "forum" => buzz_sdk::ChannelKind::Forum,
+        "task" => buzz_sdk::ChannelKind::Task,
+        "board" => buzz_sdk::ChannelKind::Board,
         _ => unreachable!(),
     };
     let builder = buzz_sdk::build_create_channel(
@@ -1556,10 +1558,10 @@ pub async fn cmd_create_channel_from_template(
     let channel_type = channel_type_override.unwrap_or(&template.channel_type);
     let visibility = visibility_override.unwrap_or(&template.visibility);
     match channel_type {
-        "stream" | "forum" => {}
+        "stream" | "forum" | "task" | "board" => {}
         _ => {
             return Err(CliError::Usage(format!(
-                "template channel_type must be 'stream' or 'forum' (got: {channel_type})"
+                "template channel_type must be 'stream', 'forum', 'task', or 'board' (got: {channel_type})"
             )))
         }
     }
@@ -1598,6 +1600,8 @@ pub async fn cmd_create_channel_from_template(
     let ct = match channel_type {
         "stream" => buzz_sdk::ChannelKind::Stream,
         "forum" => buzz_sdk::ChannelKind::Forum,
+        "task" => buzz_sdk::ChannelKind::Task,
+        "board" => buzz_sdk::ChannelKind::Board,
         _ => unreachable!(),
     };
     let effective_description = description.or(template.description.as_deref());

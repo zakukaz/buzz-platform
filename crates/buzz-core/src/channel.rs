@@ -120,7 +120,7 @@ pub const MAX_CHANNEL_PINS: usize = 250;
 /// tag. A label equal to one of these could make a channel look like
 /// another type. The list includes types that a later relay may add.
 pub const RESERVED_CHANNEL_LABELS: &[&str] =
-    &["stream", "forum", "dm", "workflow", "system", "group"];
+    &["stream", "forum", "dm", "workflow", "system", "group", "task", "board"];
 
 /// The `t` value a mentionable group's kind:39000 also carries, after `P`,
 /// so `{"kinds":[39000],"#t":["mentionable"]}` finds every mentionable group.
@@ -523,6 +523,10 @@ pub enum ChannelType {
     /// leaves it out of queries unless a filter names it, or asks for groups
     /// with `#t:["group"]` on kinds 39000-39003.
     Group,
+    /// Issue/task tracker channel.
+    Task,
+    /// Kanban/sorted board channel.
+    Board,
 }
 
 /// The channel types that every client knew before NIP-CL added new ones.
@@ -548,6 +552,8 @@ impl ChannelType {
             Self::Workflow => "workflow",
             Self::System => "system",
             Self::Group => "group",
+            Self::Task => "task",
+            Self::Board => "board",
         }
     }
 
@@ -557,7 +563,8 @@ impl ChannelType {
     pub fn default_visibility(&self) -> ChannelVisibility {
         match self {
             Self::System => ChannelVisibility::Private,
-            Self::Stream | Self::Forum | Self::Dm | Self::Workflow | Self::Group => {
+            Self::Stream | Self::Forum | Self::Dm | Self::Workflow | Self::Group
+            | Self::Task | Self::Board => {
                 ChannelVisibility::Open
             }
         }
@@ -581,6 +588,8 @@ impl FromStr for ChannelType {
             "workflow" => Ok(Self::Workflow),
             "system" => Ok(Self::System),
             "group" => Ok(Self::Group),
+            "task" => Ok(Self::Task),
+            "board" => Ok(Self::Board),
             other => Err(format!("unknown channel type: {other:?}")),
         }
     }
@@ -775,13 +784,15 @@ mod tests {
     /// until its name is in `RESERVED_CHANNEL_LABELS`.
     #[test]
     fn every_channel_type_name_is_a_reserved_label() {
-        const ALL: [ChannelType; 6] = [
+        const ALL: [ChannelType; 8] = [
             ChannelType::Stream,
             ChannelType::Forum,
             ChannelType::Dm,
             ChannelType::Workflow,
             ChannelType::System,
             ChannelType::Group,
+            ChannelType::Task,
+            ChannelType::Board,
         ];
         for channel_type in ALL {
             match channel_type {
@@ -790,7 +801,9 @@ mod tests {
                 | ChannelType::Dm
                 | ChannelType::Workflow
                 | ChannelType::System
-                | ChannelType::Group => {}
+                | ChannelType::Group
+                | ChannelType::Task
+                | ChannelType::Board => {}
             }
             assert!(
                 RESERVED_CHANNEL_LABELS.contains(&channel_type.as_str()),
