@@ -782,6 +782,36 @@ pub const KIND_GIT_STATUS_DRAFT: u32 = 1633;
 /// announcement, never a project. See `docs/nips/NIP-MP.md`.
 pub const KIND_PROJECT: u32 = 30621;
 
+/// Fabric task item — a task or board card in a task/board channel
+/// (parameterized replaceable, d=task-uuid, h=channel-uuid).
+///
+/// Structured tags carry status, assignee, scope, and priority so the relay
+/// can filter and sort without parsing content. The same kind serves both
+/// task-list and kanban-board views — the channel type selects the renderer.
+pub const KIND_FABRIC_TASK: u32 = 30624;
+
+/// Fabric approval request — a review request scoped to a channel
+/// (parameterized replaceable, d=request-uuid, h=channel-uuid).
+///
+/// `p` tags name the reviewers. `min_approvals` sets the quorum. Status
+/// transitions from "open" to "resolved" when quorum is met or the requester
+/// cancels.
+pub const KIND_FABRIC_APPROVAL_REQUEST: u32 = 30625;
+
+/// Fabric approval response — a reviewer's verdict on an approval request.
+///
+/// Regular (non-replaceable) event: each response is immutable once signed.
+/// References the request via an `e` tag and carries a `verdict` tag
+/// (approved | rejected | needs-changes).
+pub const KIND_FABRIC_APPROVAL_RESPONSE: u32 = 1987;
+
+/// Fabric dispatch record — logs a task-to-agent assignment.
+///
+/// Regular event recording that an agent was assigned to a task by the
+/// dispatch engine. References the task via an `e` tag and carries `task`
+/// and `agent` tags for filtering.
+pub const KIND_FABRIC_DISPATCH: u32 = 1988;
+
 /// All registered kind constants — used for duplicate detection and iteration.
 pub const ALL_KINDS: &[u32] = &[
     KIND_GOVERNANCE_COMMAND,
@@ -939,6 +969,10 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_GIT_STATUS_CLOSED,
     KIND_GIT_STATUS_DRAFT,
     KIND_PROJECT,
+    KIND_FABRIC_TASK,
+    KIND_FABRIC_APPROVAL_REQUEST,
+    KIND_FABRIC_APPROVAL_RESPONSE,
+    KIND_FABRIC_DISPATCH,
     // Auth and ephemeral identity binding, push leases and relay-signed
     // verified profiles: defined above and handled by the relay.
     KIND_AUTH,
@@ -1083,6 +1117,17 @@ const _: () = assert!(is_parameterized_replaceable(KIND_SCHEDULE_STATUS)); // 30
 const _: () = assert!(is_parameterized_replaceable(KIND_DM_VISIBILITY)); // 30622 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_CHANNEL_PINS)); // 30623 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_PROJECT)); // 30621 ∈ 30000–39999
+const _: () = assert!(is_parameterized_replaceable(KIND_FABRIC_TASK)); // 30624 ∈ 30000–39999
+const _: () = assert!(is_parameterized_replaceable(KIND_FABRIC_APPROVAL_REQUEST)); // 30625 ∈ 30000–39999
+// KIND_FABRIC_APPROVAL_RESPONSE (1987) and KIND_FABRIC_DISPATCH (1988) are regular stored kinds.
+const _: () = assert!(!is_ephemeral(KIND_FABRIC_APPROVAL_RESPONSE));
+const _: () = assert!(!is_replaceable(KIND_FABRIC_APPROVAL_RESPONSE));
+const _: () = assert!(!is_parameterized_replaceable(KIND_FABRIC_APPROVAL_RESPONSE));
+const _: () = assert!(!is_ephemeral(KIND_FABRIC_DISPATCH));
+const _: () = assert!(!is_replaceable(KIND_FABRIC_DISPATCH));
+const _: () = assert!(!is_parameterized_replaceable(KIND_FABRIC_DISPATCH));
+const _: () = assert!(KIND_FABRIC_APPROVAL_RESPONSE <= u16::MAX as u32);
+const _: () = assert!(KIND_FABRIC_DISPATCH <= u16::MAX as u32);
 const _: () = assert!(is_parameterized_replaceable(KIND_THREAD_SUMMARY)); // 39005 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_WINDOW_BOUNDS)); // 39006 ∈ 30000–39999
 

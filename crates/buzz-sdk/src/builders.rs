@@ -1,4 +1,4 @@
-//! Typed event builder functions (39 builders).
+//! Typed event builder functions (43 builders).
 //!
 //! All functions return `Result<nostr::EventBuilder, SdkError>`.
 //! The caller signs: `builder.sign_with_keys(&keys)?`.
@@ -11,8 +11,9 @@ use buzz_core::{
         KIND_GIT_STATUS_CLOSED, KIND_GIT_STATUS_DRAFT, KIND_GIT_STATUS_MERGED,
         KIND_GIT_STATUS_OPEN, KIND_IA_ARCHIVE_REQUEST, KIND_IA_UNARCHIVE_REQUEST,
         KIND_MODERATION_BAN, KIND_MODERATION_RESOLVE_REPORT, KIND_MODERATION_TIMEOUT,
-        KIND_MODERATION_UNBAN, KIND_MODERATION_UNTIMEOUT, KIND_PRESENCE_UPDATE, KIND_PROJECT,
-        KIND_REPORT, KIND_USER_STATUS, KIND_WORKFLOW_DEF, KIND_WORKFLOW_TRIGGER,
+        KIND_FABRIC_APPROVAL_REQUEST, KIND_FABRIC_APPROVAL_RESPONSE, KIND_FABRIC_DISPATCH,
+        KIND_FABRIC_TASK, KIND_MODERATION_UNBAN, KIND_MODERATION_UNTIMEOUT, KIND_PRESENCE_UPDATE,
+        KIND_PROJECT, KIND_REPORT, KIND_USER_STATUS, KIND_WORKFLOW_DEF, KIND_WORKFLOW_TRIGGER,
     },
     observer::{
         content_looks_like_nip44, OBSERVER_AGENT_TAG, OBSERVER_FRAME_CONTROL, OBSERVER_FRAME_TAG,
@@ -2972,6 +2973,200 @@ pub fn build_project(
     }
 
     build_project_with_tags("", tags)
+}
+
+// ---------------------------------------------------------------------------
+// Fabric: task, approval, dispatch
+// ---------------------------------------------------------------------------
+
+/// Build a fabric task item event (kind 30624).
+///
+/// Parameterized replaceable: updates to the same task overwrite the previous
+/// version. `task_id` is the UUID used as the `d` tag. `channel_id` scopes
+/// the event to a task or board channel via the `h` tag.
+///
+/// Optional fields (`assignee`, `priority`, `parent_id`, `gate_id`) are
+/// omitted from the event when `None`.
+pub fn build_fabric_task(
+    task_id: &str,
+    channel_id: &str,
+    title: &str,
+    status: &str,
+    scope: &str,
+    requester: &str,
+    assignee: Option<&str>,
+    priority: Option<&str>,
+    parent_id: Option<&str>,
+    gate_id: Option<&str>,
+    content: &str,
+) -> Result<EventBuilder, SdkError> {
+    if task_id.is_empty() {
+        return Err(SdkError::InvalidInput("task_id must not be empty".into()));
+    }
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    if title.is_empty() {
+        return Err(SdkError::InvalidInput("title must not be empty".into()));
+    }
+    const VALID_STATUSES: &[&str] = &["pending", "active", "done", "blocked", "cancelled"];
+    if !VALID_STATUSES.contains(&status) {
+        return Err(SdkError::InvalidInput(format!(
+            "status must be one of {VALID_STATUSES:?}, got {status:?}"
+        )));
+    }
+    let mut tags = vec![
+        tag(&["d", task_id])?,
+        tag(&["h", channel_id])?,
+        tag(&["title", title])?,
+        tag(&["status", status])?,
+        tag(&["scope", scope])?,
+        tag(&["requester", requester])?,
+    ];
+    if let Some(a) = assignee {
+        let pk = check_pubkey_hex(a, "assignee")?;
+        tags.push(tag(&["assignee", &pk])?);
+    }
+    if let Some(p) = priority {
+        const VALID_PRIORITIES: &[&str] = &["low", "medium", "high", "critical"];
+        if !VALID_PRIORITIES.contains(&p) {
+            return Err(SdkError::InvalidInput(format!(
+                "priority must be one of {VALID_PRIORITIES:?}, got {p:?}"
+            )));
+        }
+        tags.push(tag(&["priority", p])?);
+    }
+    if let Some(pid) = parent_id {
+        tags.push(tag(&["parent", pid])?);
+    }
+    if let Some(gid) = gate_id {
+        tags.push(tag(&["gate", gid])?);
+    }
+    check_content(content, 65536)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_TASK as u16), content).tags(tags))
+}
+
+/// Build a fabric approval request event (kind 30625).
+///
+/// Parameterized replaceable: status updates overwrite the previous version.
+/// `request_id` is the UUID used as the `d` tag.
+pub fn build_fabric_approval_request(
+    request_id: &str,
+    channel_id: &str,
+    title: &str,
+    target: &str,
+    target_type: &str,
+    reviewers: &[&str],
+    min_approvals: u32,
+    status: &str,
+    content: &str,
+) -> Result<EventBuilder, SdkError> {
+    if request_id.is_empty() {
+        return Err(SdkError::InvalidInput("request_id must not be empty".into()));
+    }
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    if title.is_empty() {
+        return Err(SdkError::InvalidInput("title must not be empty".into()));
+    }
+    const VALID_TARGET_TYPES: &[&str] = &["pr", "commit", "task", "artifact"];
+    if !VALID_TARGET_TYPES.contains(&target_type) {
+        return Err(SdkError::InvalidInput(format!(
+            "target_type must be one of {VALID_TARGET_TYPES:?}, got {target_type:?}"
+        )));
+    }
+    if reviewers.is_empty() || reviewers.len() > 20 {
+        return Err(SdkError::InvalidInput(
+            "reviewers must have 1–20 entries".into(),
+        ));
+    }
+    const VALID_STATUSES: &[&str] = &["open", "resolved"];
+    if !VALID_STATUSES.contains(&status) {
+        return Err(SdkError::InvalidInput(format!(
+            "status must be one of {VALID_STATUSES:?}, got {status:?}"
+        )));
+    }
+    let mut tags = vec![
+        tag(&["d", request_id])?,
+        tag(&["h", channel_id])?,
+        tag(&["title", title])?,
+        tag(&["target", target])?,
+        tag(&["target_type", target_type])?,
+        tag(&["min_approvals", &min_approvals.to_string()])?,
+        tag(&["status", status])?,
+    ];
+    for reviewer in reviewers {
+        let pk = check_pubkey_hex(reviewer, "reviewer")?;
+        tags.push(tag(&["p", &pk])?);
+    }
+    check_content(content, 4096)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_APPROVAL_REQUEST as u16), content).tags(tags))
+}
+
+/// Build a fabric approval response event (kind 1987).
+///
+/// Regular event: immutable once signed. References the approval request
+/// via an `e` tag with `reply` marker.
+pub fn build_fabric_approval_response(
+    request_event_id: &str,
+    channel_id: &str,
+    verdict: &str,
+    request_author: &str,
+    comment: &str,
+) -> Result<EventBuilder, SdkError> {
+    let eid = check_hex_exact(request_event_id, 64, "request_event_id")?;
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    const VALID_VERDICTS: &[&str] = &["approved", "rejected", "needs-changes"];
+    if !VALID_VERDICTS.contains(&verdict) {
+        return Err(SdkError::InvalidInput(format!(
+            "verdict must be one of {VALID_VERDICTS:?}, got {verdict:?}"
+        )));
+    }
+    let pk = check_pubkey_hex(request_author, "request_author")?;
+    let tags = vec![
+        tag(&["e", &eid, "", "reply"])?,
+        tag(&["h", channel_id])?,
+        tag(&["verdict", verdict])?,
+        tag(&["p", &pk])?,
+    ];
+    check_content(comment, 4096)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_APPROVAL_RESPONSE as u16), comment).tags(tags))
+}
+
+/// Build a fabric dispatch record event (kind 1988).
+///
+/// Regular event logging a task-to-agent assignment.
+pub fn build_fabric_dispatch(
+    task_event_id: &str,
+    channel_id: &str,
+    task_id: &str,
+    agent_pubkey: &str,
+    agent_name: &str,
+    reason: &str,
+) -> Result<EventBuilder, SdkError> {
+    let eid = check_hex_exact(task_event_id, 64, "task_event_id")?;
+    if channel_id.is_empty() {
+        return Err(SdkError::InvalidInput("channel_id must not be empty".into()));
+    }
+    if task_id.is_empty() {
+        return Err(SdkError::InvalidInput("task_id must not be empty".into()));
+    }
+    let pk = check_pubkey_hex(agent_pubkey, "agent_pubkey")?;
+    if agent_name.is_empty() {
+        return Err(SdkError::InvalidInput("agent_name must not be empty".into()));
+    }
+    let tags = vec![
+        tag(&["e", &eid])?,
+        tag(&["h", channel_id])?,
+        tag(&["task", task_id])?,
+        tag(&["agent", &pk])?,
+        tag(&["agent_name", agent_name])?,
+    ];
+    check_content(reason, 4096)?;
+    Ok(EventBuilder::new(Kind::Custom(KIND_FABRIC_DISPATCH as u16), reason).tags(tags))
 }
 
 /// **Generic NIP-09 coordinate delete**: Build a kind:5 deletion event with
